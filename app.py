@@ -88,21 +88,21 @@ def cari_kombinasi(data, berurutan=True):
     return pd.DataFrame(hasil)
 
 
-def rekomendasi(tabel, target):
-    """Mengembalikan subset dengan titik terbanyak yang memenuhi target R2."""
-    lolos = tabel[tabel["R2"] >= target]
-    if not lolos.empty:
-        baris = lolos.sort_values(
-            ["Jumlah data", "R2"],
-            ascending=False,
-        ).iloc[0]
-        return baris, True
+def rekomendasi(tabel, target=None):
+    """Memilih kombinasi dengan R2 tertinggi; jika seri, memilih titik terbanyak."""
+    if tabel.empty:
+        return None, False
 
-    baris = tabel.sort_values(
-        ["R2", "Jumlah data"],
-        ascending=False,
+    nilai_maks = tabel["R2"].max()
+    kandidat_terbaik = tabel[
+        np.isclose(tabel["R2"], nilai_maks, rtol=1e-10, atol=1e-12)
+    ]
+    baris = kandidat_terbaik.sort_values(
+        ["Jumlah data", "R2"],
+        ascending=[False, False],
     ).iloc[0]
-    return baris, False
+    memenuhi = target is None or bool(baris["R2"] >= target)
+    return baris, memenuhi
 
 
 def olah_ulangan(data, blanko=0.0):
@@ -770,8 +770,8 @@ if menu == "Kurva Kalibrasi":
     )
     st.subheader("Pengaturan regresi linear")
     st.caption(
-        "Pilihan awal menggunakan seluruh titik standar. Jangan mengeluarkan titik "
-        "hanya untuk menaikkan R²; setiap pengecualian harus memiliki alasan analitis."
+        "LabMate dapat membandingkan kombinasi minimal 3 titik standar dan "
+        "menampilkan kombinasi dengan R² tertinggi. Tinjau kelayakan analitis sebelum digunakan."
     )
 
     if len(standar_aktif) < 3:
@@ -794,20 +794,21 @@ if menu == "Kurva Kalibrasi":
 
         if pilihan_data == "Rekomendasi subset untuk pemeriksaan":
             target_r2 = st.number_input(
-                "Target R² untuk menampilkan kandidat",
+                "Target R² (sebagai acuan evaluasi)",
                 min_value=0.0,
                 max_value=1.0,
                 value=0.995,
                 step=0.001,
                 format="%.4f",
+                help="Target ini digunakan sebagai acuan, bukan satu-satunya dasar pemilihan kurva.",
             )
             cara = st.radio(
-                "Pola pencarian kandidat",
+                "Pola pencarian kombinasi",
                 [
+                    "Semua kombinasi (dapat membuang titik di posisi mana pun)",
                     "Konsentrasi berurutan",
-                    "Semua kombinasi",
                 ],
-                horizontal=True,
+                horizontal=False,
             )
             tabel_kandidat = cari_kombinasi(
                 standar_aktif,
@@ -815,26 +816,58 @@ if menu == "Kurva Kalibrasi":
             )
             if tabel_kandidat.empty:
                 st.error(
-                    "Regresi tidak dapat dibuat. Periksa data dan pastikan absorbansi "
-                    "memiliki hubungan yang sesuai dengan konsentrasi."
+                    "Regresi tidak dapat dibuat. Periksa data dan pastikan terdapat "
+                    "minimal 3 konsentrasi berbeda serta hubungan absorbansi-konsentrasi yang sesuai."
                 )
             else:
                 kandidat, memenuhi = rekomendasi(tabel_kandidat, target_r2)
+                indeks_rekomendasi = list(kandidat["idx"])
+                indeks_dibuang = [
+                    i for i in indeks_semua if i not in indeks_rekomendasi
+                ]
+                konsentrasi_dipakai = [
+                    f"{standar_aktif.loc[i, 'Konsentrasi']:g}" for i in indeks_rekomendasi
+                ]
+                konsentrasi_dibuang = [
+                    f"{standar_aktif.loc[i, 'Konsentrasi']:g}" for i in indeks_dibuang
+                ]
+
+                st.markdown("#### Rekomendasi kombinasi dengan R² terbaik")
                 if memenuhi:
                     st.success(
-                        f"Kandidat: {int(kandidat['Jumlah data'])} titik, "
-                        f"R² = {kandidat['R2']:.5f}. Periksa kelayakan analitis sebelum digunakan."
+                        f"Kombinasi terbaik mencapai R² = {kandidat['R2']:.6f} "
+                        f"dengan {int(kandidat['Jumlah data'])} titik standar."
                     )
                 else:
                     st.warning(
-                        f"Tidak ada kandidat yang mencapai target. R² tertinggi "
-                        f"yang ditemukan adalah {kandidat['R2']:.5f}."
+                        f"Kombinasi dengan R² tertinggi adalah {kandidat['R2']:.6f}, "
+                        f"masih di bawah target {target_r2:.4f}."
                     )
 
-                with st.expander("Lihat kandidat terbaik untuk setiap jumlah titik"):
+                st.write(
+                    "**Konsentrasi yang digunakan:** "
+                    + (", ".join(konsentrasi_dipakai) + f" {satuan}")
+                )
+                if konsentrasi_dibuang:
+                    st.write(
+                        "**Konsentrasi yang tidak digunakan:** "
+                        + (", ".join(konsentrasi_dibuang) + f" {satuan}")
+                    )
+                else:
+                    st.write("**Konsentrasi yang tidak digunakan:** Tidak ada; semua titik terpilih.")
+
+                st.caption(
+                    "Sistem selalu menggunakan minimal 3 titik. Jika beberapa kombinasi "
+                    "memiliki R² yang sama, kombinasi dengan jumlah titik lebih banyak diprioritaskan."
+                )
+
+                with st.expander("Bandingkan kandidat terbaik berdasarkan jumlah titik"):
                     terbaik = (
-                        tabel_kandidat.sort_values("R2", ascending=False)
-                        .drop_duplicates("Jumlah data")
+                        tabel_kandidat.sort_values(
+                            ["Jumlah data", "R2"],
+                            ascending=[True, False],
+                        )
+                        .drop_duplicates("Jumlah data", keep="first")
                         .sort_values("Jumlah data")
                     )
                     st.dataframe(
@@ -845,8 +878,19 @@ if menu == "Kurva Kalibrasi":
                         use_container_width=True,
                     )
 
-                if st.checkbox("Gunakan kandidat rekomendasi setelah diperiksa"):
-                    indeks_dipakai = list(kandidat["idx"])
+                if st.checkbox(
+                    "Gunakan kombinasi dengan R² terbaik setelah memeriksa titik yang dikeluarkan",
+                    key="gunakan_rekomendasi_r2",
+                ):
+                    indeks_dipakai = indeks_rekomendasi
+
+                st.warning(
+                    "Penting: R² tertinggi tidak otomatis berarti kurva paling layak. "
+                    "Jangan membuang titik hanya untuk menaikkan R². Titik hanya boleh "
+                    "dikeluarkan jika ada alasan analitis yang dapat dipertanggungjawabkan "
+                    "(misalnya kesalahan preparasi atau pengukuran yang terdokumentasi). "
+                    "Periksa juga residual, rentang linear, dan hasil pengulangan."
+                )
 
         elif pilihan_data == "Pilih sendiri":
             indeks_dipakai = st.multiselect(
